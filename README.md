@@ -15,7 +15,7 @@ xmake build -P . dist
 
 构建输出位于 `build/bin/release/`。完整构建包含 x86 和 x64 两套运行文件，测试程序为 x64。只构建 `dist` 也会先构建所需的两套运行文件。
 
-自检需要交互式 Windows 桌面。运行 `TestSandbox.exe --self-test` 时，测试进程创建自己的窗口和独立的目标子进程，检查运行库版本、焦点、光标、鼠标、键盘、文本、Raw Input、断开与重新连接。测试期间请勿点击测试窗口。直接启动 `TestSandbox.exe` 可以查看窗口收到的输入事件。
+自检需要交互式 Windows 桌面。运行 `TestSandbox.exe --self-test` 时，测试进程创建独立的目标子进程，检查 ABI、后台焦点、光标保护、鼠标与键盘、输入隔离、断开恢复和重新连接。测试期间请勿点击测试窗口。直接启动 `TestSandbox.exe` 可以手动查看各类输入事件。
 
 ## SDK 和运行时
 

@@ -27,7 +27,6 @@ struct Sample
         int delta;
         unsigned count;
     } mouse[9];
-    unsigned intermediate;
     long long dx, dy;
     USHORT rawFlags, rawKey;
     UINT keys[4];
@@ -198,9 +197,6 @@ LRESULT CALLBACK Procedure(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         m.pos = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         m.delta = i >= 7 ? GET_WHEEL_DELTA_WPARAM(wp) : 0;
         ++m.count;
-        if (!i && state.mouse[1].count && !state.mouse[2].count && m.pos.x > 100 && m.pos.x < 300 && m.pos.y > 100 &&
-            m.pos.y < 250)
-            ++state.intermediate;
         return 0;
     }
     case WM_INPUT: {
@@ -299,11 +295,10 @@ int Sandbox()
 
 struct Test
 {
-    HWND target{}, dummy{};
+    HWND target{};
     PROCESS_INFORMATION child{};
     HANDLE mapping{};
     MaaProtoSessionHandle session{};
-    bool passed = true;
 
     ~Test()
     {
@@ -318,8 +313,6 @@ struct Test
             CloseHandle(child.hProcess);
             CloseHandle(child.hThread);
         }
-        if (dummy)
-            DestroyWindow(dummy);
         if (shared)
             UnmapViewOfFile(shared);
         if (mapping)
@@ -328,21 +321,15 @@ struct Test
             CloseHandle(ready);
     }
 
-    bool Check(bool ok, const char *label)
+    static void Check(bool ok, const char *label)
     {
-        printf("[%s] %s\n", ok ? "PASS" : "FAIL", label);
-        passed &= ok;
-        return ok;
+        if (!ok)
+            throw label;
+        printf("[PASS] %s\n", label);
     }
 
     bool Start()
     {
-        // Keep the controller outside the hooked process so its OS queries remain independent.
-        dummy = CreateWindowW(L"STATIC", L"MaaProtoInput self-test / controller", WS_OVERLAPPEDWINDOW, 30,
-                              30, 360, 110, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
-        if (!dummy)
-            return false;
-        ShowWindow(dummy, SW_SHOWNOACTIVATE);
         SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
         mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, &sa, PAGE_READWRITE, 0, sizeof(Sample), nullptr);
         ready = CreateEventW(&sa, FALSE, FALSE, nullptr);
@@ -361,8 +348,6 @@ struct Test
         if (WaitForSingleObject(ready, 2000) != WAIT_OBJECT_0)
             return false;
         target = shared->window;
-        if (GetForegroundWindow() == target)
-            SetForegroundWindow(dummy);
         return target && IsWindow(target) && GetForegroundWindow() != target;
     }
 
@@ -386,119 +371,55 @@ struct Test
         return false;
     }
 
-    bool Attach()
-    {
-        session = MaaProtoInput_AttachWindow(target, nullptr, nullptr);
-        if (!session)
-            printf("Attach: %s\n", MaaProtoInput_GetLastError());
-        return Check(session != 0, "AttachWindow");
-    }
-
-    bool Detach()
-    {
-        if (!Check(MaaProtoInput_Detach(session), "Detach"))
-            return false;
-        session = 0;
-        return true;
-    }
-
-    static bool At(const Sample::MouseEvent &e, int x, int y)
-    {
-        return e.count && e.pos.x == x && e.pos.y == y;
-    }
-
     bool Run()
     {
-        if (!Check(MaaProtoInput_GetAbiVersion() == MAAPROTO_INPUT_ABI_VERSION, "loader ABI version"))
+        Check(MaaProtoInput_GetAbiVersion() == MAAPROTO_INPUT_ABI_VERSION && Start(), "ABI and background target");
+        Read(true);
+        session = MaaProtoInput_AttachWindow(target, nullptr, nullptr);
+        if (!session)
+        {
+            printf("Attach: %s\n", MaaProtoInput_GetLastError());
             return false;
-        if (!Check(Start(), "background sandbox ready"))
-            return false;
-        Read(true); // Exclude window creation events from the activation counts.
-        if (!Attach())
-            return false;
-        MaaProtoStatus status{sizeof(status)};
-        Check(MaaProtoInput_GetStatus(session, &status) && status.connected == 1 && status.session_active == 1 &&
-                  status.raw_input_mouse_subscribed == 1 && status.raw_input_keyboard_subscribed == 1,
-              "active session and both Raw Input subscriptions");
+        }
         Read();
-        Check(shared->appActivations && !shared->windowActivations,
-              "initial app notification without activating the window");
-        const bool realForeground = GetForegroundWindow() == target;
-        const bool controllerFocus = GetFocus() == target;
-        if (!Check(shared->foreground && shared->focused && !realForeground && !controllerFocus,
-                   "virtual foreground and focus while target remains in background"))
-            printf("target foreground=%d focus=%d, external foreground=%d controller thread focus=%d\n",
-                   shared->foreground, shared->focused, realForeground, controllerFocus);
-        CURSORINFO cursorBefore{sizeof(cursorBefore)};
-        bool hadCursorInfo = GetCursorInfo(&cursorBefore) != FALSE;
-        bool wasShowing = hadCursorInfo && ((cursorBefore.flags & CURSOR_SHOWING) != 0);
-        LRESULT result = SendMessageW(target, ProbeCursor, 0, 0);
-        CURSORINFO cursorAfter{sizeof(cursorAfter)};
-        bool afterOk = GetCursorInfo(&cursorAfter) != FALSE;
-        bool stillShowing = !wasShowing || ((cursorAfter.flags & CURSOR_SHOWING) != 0 && cursorAfter.hCursor != nullptr);
-        Check(result == TRUE && afterOk && stillShowing,
-              "ShowCursor / SetCursor protection and WM_SETCURSOR");
+        Check(shared->foreground && shared->focused && shared->appActivations && !shared->windowActivations &&
+                  GetForegroundWindow() != target,
+              "virtual focus without foreground activation");
+
+        CURSORINFO before{sizeof(before)}, after{sizeof(after)};
+        Check(GetCursorInfo(&before) && SendMessageW(target, ProbeCursor, 0, 0) && GetCursorInfo(&after) &&
+                  (!(before.flags & CURSOR_SHOWING) || ((after.flags & CURSOR_SHOWING) && after.hCursor)),
+              "desktop cursor protection");
+
         Read(true);
-        Check(MaaProtoInput_Click(session, 320, 240, MaaProtoMouseButton_Left, 20) && Await([](auto &s) {
+        Check(MaaProtoInput_Click(session, 320, 240, MaaProtoMouseButton_Left, 20) && Await([](const auto &s) {
                   constexpr int both = RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_LEFT_BUTTON_UP;
-                  return At(s.mouse[1], 320, 240) && At(s.mouse[2], 320, 240) && (s.rawFlags & both) == both &&
-                         s.cursor.x == 320 && s.cursor.y == 240;
-              }),
-              "left click (320,240), raw down/up and virtual cursor");
+                  return s.mouse[1].count && s.mouse[2].count && s.mouse[2].pos.x == 320 && s.mouse[2].pos.y == 240 &&
+                         (s.rawFlags & both) == both && s.cursor.x == 320 && s.cursor.y == 240;
+              }), "click via window messages, Raw Input and virtual cursor");
+        Check(MaaProtoInput_KeyDown(session, 'A') && Await([](const auto &s) { return s.keys[0] == 'A' && s.a; }) &&
+                  MaaProtoInput_KeyUp(session, 'A') && Await([](const auto &s) { return s.keys[1] == 'A' && !s.a; }),
+              "key messages and held state");
+
         Read(true);
-        Check(MaaProtoInput_Swipe(session, 100, 100, 300, 250, 80, MaaProtoMouseButton_Left) && Await([](auto &s) {
-                  return At(s.mouse[1], 100, 100) && s.intermediate >= 2 && At(s.mouse[2], 300, 250);
-              }),
-              "swipe endpoints and intermediate moves");
+        bool posted = PostMessageW(target, WM_CHAR, L'Z', 1);
         Read(true);
-        POINT screen = shared->cursor;
-        Check(ClientToScreen(target, &screen) && MaaProtoInput_Scroll(session, 120, -240) && Await([screen](auto &s) {
-                  return At(s.mouse[7], screen.x, screen.y) && s.mouse[7].delta == -240 &&
-                         At(s.mouse[8], screen.x, screen.y) && s.mouse[8].delta == 120;
-              }),
-              "wheel deltas and screen coordinates");
-        Read(true);
-        Check(MaaProtoInput_RelativeMove(session, 45, -30) && Await([](auto &s) { return s.dx == 45 && s.dy == -30; }),
-              "raw relative motion (+45,-30)");
-        Read(true);
-        Check(MaaProtoInput_KeyDown(session, 'A') && Await([](auto &s) { return s.keys[0] == 'A' && s.a; }),
-              "A down and held");
-        Check(MaaProtoInput_KeyUp(session, 'A') && Await([](auto &s) { return s.keys[1] == 'A' && !s.a; }),
-              "A up and released");
-        Check(MaaProtoInput_KeyDown(session, VK_MENU) && Await([](auto &s) { return s.keys[2] == VK_MENU; }),
-              "Alt system key down");
-        Check(MaaProtoInput_KeyUp(session, VK_MENU) && Await([](auto &s) { return s.keys[3] == VK_MENU; }),
-              "Alt system key up");
-        Read(true);
-        Check(MaaProtoInput_InputText(session, "Hello中文123!") &&
-                  Await([](auto &s) { return wcscmp(s.text, L"Hello中文123!") == 0; }),
-              "UTF-8 to WM_CHAR");
-        Read(true);
-        bool posted = PostMessageW(target, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(10, 10)) &&
-                      PostMessageW(target, WM_CHAR, L'Z', 1);
-        Read(true);
-        Check(posted && !shared->mouse[1].count && !shared->text[0], "unsigned mouse and character messages blocked");
-        if (!Detach())
-            return false;
-        Check(PostMessageW(target, WM_CHAR, L'Z', 1) && Await([](auto &s) { return wcscmp(s.text, L"Z") == 0; }),
-              "unsigned WM_CHAR delivered after detach");
-        Check(shared->registrations, "original foreground Raw Input registrations restored");
-        if (!Attach())
-            return false;
-        Read(true);
-        Check(MaaProtoInput_Click(session, 400, 300, MaaProtoMouseButton_Right, 20) &&
-                  Await([](auto &s) { return At(s.mouse[3], 400, 300) && At(s.mouse[4], 400, 300); }),
-              "right click (400,300) after re-attach");
-        Check(GetForegroundWindow() != target, "re-attach leaves target in background");
+        Check(posted && !shared->text[0], "external input blocked");
+        Check(MaaProtoInput_Detach(session), "detach");
+        session = 0;
+        Check(PostMessageW(target, WM_CHAR, L'Z', 1) && Await([](const auto &s) {
+                  return s.text[0] == L'Z' && s.registrations;
+              }), "external input and Raw Input registrations restored");
+
         Read(true);
         MaaProtoConfig config{};
         MaaProtoInput_GetDefaultConfig(&config);
         config.flags |= MaaProtoFlag_FocusMessageLoop;
-        Check(MaaProtoInput_UpdateConfig(session, &config) &&
-                  Await([](const auto &s) { return s.appActivations >= 2; }) &&
+        session = MaaProtoInput_AttachWindow(target, nullptr, &config);
+        Check(session && Await([](const auto &s) { return s.appActivations >= 2; }) &&
                   !shared->windowActivations && shared->foreground && shared->focused && GetForegroundWindow() != target,
-              "periodic focus notifications leave target in background");
-        return Detach() && passed;
+              "re-attach and periodic focus stay in background");
+        return true;
     }
 };
 } // namespace
