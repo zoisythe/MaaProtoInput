@@ -6,6 +6,8 @@ import os
 from enum import IntEnum, IntFlag
 from pathlib import Path
 
+_ABI_VERSION = 1
+
 
 class MaaProtoFeatureFlags(IntFlag):
     NONE = 0
@@ -73,6 +75,14 @@ def _load(runtime_dir, dll_path):
         fn = getattr(dll, "MaaProtoInput_" + name)
         fn.argtypes = list(args)
         fn.restype = result
+
+    try:
+        bind("GetAbiVersion", _u32)
+    except AttributeError as exc:
+        raise RuntimeError("MaaProtoInput loader has no ABI version export") from exc
+    version = dll.MaaProtoInput_GetAbiVersion()
+    if version != _ABI_VERSION:
+        raise RuntimeError(f"MaaProtoInput ABI mismatch: expected {_ABI_VERSION}, got {version}")
 
     config = ct.POINTER(MaaProtoConfig)
     bind("GetDefaultConfig", None, config)

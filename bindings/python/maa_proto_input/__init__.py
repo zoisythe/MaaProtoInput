@@ -5,9 +5,8 @@ from .core import (
     MaaProtoSession,
     MaaProtoStatus,
 )
-from .controller import MaaProtoCustomController
 
 __all__ = [
     "MaaProtoConfig", "MaaProtoFeatureFlags", "MaaProtoMouseButton",
-    "MaaProtoSession", "MaaProtoStatus", "MaaProtoCustomController",
+    "MaaProtoSession", "MaaProtoStatus",
 ]

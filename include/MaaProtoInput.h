@@ -20,10 +20,15 @@ extern "C"
 {
 #endif
 
+    /** Compare for equality before passing any structures or opening a session.
+     * Bump on incompatible public ABI changes. Independent of the pipe protocol. */
+    #define MAAPROTO_INPUT_ABI_VERSION 1u
+    MAAPROTO_API uint32_t MAAPROTO_CALL MaaProtoInput_GetAbiVersion(void);
+
     /** 0 indicates an invalid session handle. */
     typedef uint32_t MaaProtoSessionHandle;
 
-    /** Mouse button / contact mapping aligned with MaaFramework Win32Controller contact IDs. */
+    /** Mouse button / contact IDs. */
     enum MaaProtoMouseButton
     {
         MaaProtoMouseButton_Left = 0,

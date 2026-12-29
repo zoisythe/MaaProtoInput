@@ -185,82 +185,30 @@ for _, spec in ipairs(arch_specs) do
     target_end()
 end
 
-target("ImguiGlew64")
-    set_kind("static")
-    set_arch("x64")
-    set_targetdir(inter_dir("64"))
-    add_includedirs("lib/imgui", "lib/glew/include", {public = true})
-    add_defines(
-        "GLEW_STATIC",
-        "GLEW_NO_GLU",
-        "IMGUI_IMPL_OPENGL_LOADER_GLEW",
-        "IMGUI_IMPL_WIN32_DISABLE_GAMEPAD",
-        "IMGUI_IMPL_WIN32_DISABLE_LINKING_XINPUT",
-        {public = true}
-    )
-    add_files("lib/glew/src/glew.c")
-    add_files(
-        "lib/imgui/imgui.cpp",
-        "lib/imgui/imgui_demo.cpp",
-        "lib/imgui/imgui_draw.cpp",
-        "lib/imgui/imgui_tables.cpp",
-        "lib/imgui/imgui_widgets.cpp",
-        "lib/imgui/backends/imgui_impl_win32.cpp",
-        "lib/imgui/backends/imgui_impl_opengl3.cpp"
-    )
-    add_syslinks("opengl32", "gdi32", "user32", "imm32", {public = true})
-target_end()
-
-target("MaaProtoController")
-    set_kind("shared")
-    set_arch("x64")
-    set_targetdir(bin_dir)
-    add_deps("ProtoInputLoader64")
-    add_deps(
-        "ProtoInputLoader32",
-        "ProtoInputHooks32",
-        "ProtoInputHooks64",
-        "ProtoInputIJ32",
-        "ProtoInputIJ64",
-        "ProtoInputIJP32",
-        "ProtoInputIJP64",
-        {inherit = false}
-    )
-    add_includedirs("src/MaaProtoController")
-    add_files("src/MaaProtoController/*.cpp")
-    add_defines("MAAPROTOCONTROLLER_EXPORTS", "MAA_PLUGIN_EXPORTS", "_WINDOWS", "_USRDLL")
-    add_syslinks("user32", "kernel32")
-target_end()
-
-target("ProtoInputHost")
-    set_kind("binary")
-    set_arch("x64")
-    set_targetdir(bin_dir)
-    add_deps("ProtoInputLoader64", "ImguiGlew64")
-    add_deps(
-        "MaaProtoController",
-        "ProtoInputLoader32",
-        "ProtoInputHooks32",
-        "ProtoInputHooks64",
-        "ProtoInputIJ32",
-        "ProtoInputIJ64",
-        "ProtoInputIJP32",
-        "ProtoInputIJP64",
-        {inherit = false}
-    )
-    add_includedirs("src/ProtoInput/ProtoInputHost")
-    add_files("src/ProtoInput/ProtoInputHost/*.cpp", "src/ProtoInput/ProtoInputHost/ProtoInputHost.rc")
-    add_defines("_CONSOLE")
-    add_syslinks("opengl32", "comdlg32", "gdi32", "user32", "shell32", "shcore", "dwmapi")
-    add_ldflags("/SUBSYSTEM:WINDOWS", {force = true})
-target_end()
+local runtime_targets = {
+    "ProtoInputLoader32", "ProtoInputLoader64",
+    "ProtoInputHooks32", "ProtoInputHooks64",
+    "ProtoInputIJ32", "ProtoInputIJ64",
+    "ProtoInputIJP32", "ProtoInputIJP64"
+}
 
 target("TestSandbox")
     set_kind("binary")
     set_arch("x64")
     set_targetdir(bin_dir)
-    add_deps("ProtoInputLoader64", "MaaProtoController")
+    add_deps("ProtoInputLoader64")
+    add_deps("ProtoInputIJ64", "ProtoInputIJP64", "ProtoInputHooks64", {inherit = false})
     add_files("src/TestSandbox/*.cpp")
     add_syslinks("user32", "gdi32", "shcore")
     add_ldflags("/SUBSYSTEM:CONSOLE", {force = true})
+    add_tests("self-test", {runargs = {"--self-test"}})
+target_end()
+
+target("dist")
+    set_kind("phony")
+    set_default(false)
+    add_deps(runtime_targets, {inherit = false})
+    on_build(function (target)
+        import("scripts.package").main(target, runtime_targets)
+    end)
 target_end()

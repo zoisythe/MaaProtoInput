@@ -5,11 +5,8 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "maa-proto-input"
 version = "2.0.0"
-description = "Windows MaaProtoInput sessions and MaaFramework custom controller"
+description = "Standalone Python bindings for the Windows MaaProtoInput loader"
 requires-python = ">=3.10"
-
-[project.optional-dependencies]
-maa = ["maafw>=6.0.0"]
 
 [tool.setuptools]
 packages = ["maa_proto_input"]

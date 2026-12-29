@@ -402,6 +402,8 @@ struct Test
 
     bool Run()
     {
+        if (!Check(MaaProtoInput_GetAbiVersion() == MAAPROTO_INPUT_ABI_VERSION, "loader ABI version"))
+            return false;
         if (!Check(Start(), "foreground controller and background sandbox") || !Attach())
             return false;
         MaaProtoStatus status{sizeof(status)};
@@ -409,8 +411,12 @@ struct Test
                   status.raw_input_mouse_subscribed == 1 && status.raw_input_keyboard_subscribed == 1,
               "active session and both Raw Input subscriptions");
         Read();
-        Check(shared->foreground && shared->focused && GetForegroundWindow() != target && GetFocus() != target,
-              "virtual foreground and focus while target remains in background");
+        const bool realForeground = GetForegroundWindow() == target;
+        const bool controllerFocus = GetFocus() == target;
+        if (!Check(shared->foreground && shared->focused && !realForeground && !controllerFocus,
+                   "virtual foreground and focus while target remains in background"))
+            printf("target foreground=%d focus=%d, external foreground=%d controller thread focus=%d\n",
+                   shared->foreground, shared->focused, realForeground, controllerFocus);
         CURSORINFO cursorBefore{sizeof(cursorBefore)};
         bool hadCursorInfo = GetCursorInfo(&cursorBefore) != FALSE;
         bool wasShowing = hadCursorInfo && ((cursorBefore.flags & CURSOR_SHOWING) != 0);

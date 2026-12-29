@@ -195,6 +195,11 @@ size_t NextUtf8ChunkLength(const char* data, size_t remaining, size_t maxBytes)
 extern "C"
 {
 
+MAAPROTO_API uint32_t MAAPROTO_CALL MaaProtoInput_GetAbiVersion(void)
+{
+	return MAAPROTO_INPUT_ABI_VERSION;
+}
+
 MAAPROTO_API void MAAPROTO_CALL MaaProtoInput_GetDefaultConfig(MaaProtoConfig* out_config)
 {
 	if (out_config == nullptr)

@@ -1,82 +1,56 @@
-# MaaProtoInput
+# MaaProtoInput · proto
 
-面向 Windows 桌面窗口后台自动化控制的独立进程内输入隔离引擎，专为 **MaaFramework (>= 6.1.0)** 第三方 `CustomController` 及自定义分支控制器后端设计。
+`proto` 分支维护 Windows 输入引擎、Loader C ABI、可选的 x64 Python 绑定和 TestSandbox。它可以独立构建和测试，不依赖 MaaFramework。Custom Controller、截图、配置文件和最终用户发布包由 `main` 维护。
 
-## 核心特性
+## 编译与测试
 
-- **纯输入职责、桌面零干扰**：窗口无需移出屏幕（只需正常置于其他窗口底层且不最小化），彻底切断物理键鼠与被控窗口之间的互相干扰。
-- **桌面光标保护与 `WndProc` 伪焦点**：拦截 `ShowCursor` / `SetCursor` / `WM_SETCURSOR` 保证真实鼠标划过被控窗口时始终显示标准系统箭头；通过 `WndProc` 子类化直接吞掉系统失焦消息，无需高频消息轰炸。
-- **全通道原子输入合成**：单条指令同步更新 API 轮询状态表（`GetCursorPos` / `GetAsyncKeyState` / `GetKeyboardState`）、无锁环形队列合成 `RawInput`（`WM_INPUT` + `GetRawInputData` / `GetRawInputBuffer`）与高位签名窗口消息（含 `WM_MOUSEWHEEL` / `WM_MOUSEHWHEEL`、UTF-8 转 UTF-16 `WM_CHAR` 文本输入与 3D 视角 `RelativeMove`）。
-- **可逆生命周期（Attach / Clean Detach / Re-Attach）**：断开或进程意外退出时自动释放虚拟按键、卸载 Hook、还原 `WndProc` 与应用程序原始 `RAWINPUTDEVICE` 订阅，玩家无需重启游戏即可立即用实体键鼠接管，并支持对同一进程免重注秒连。
-
-## 构建与自检
-
-环境要求：`xmake >= 2.9.0`、`LLVM / clang-cl`、Visual Studio Windows SDK（含 x86 与 x64 库）。
+在本工作树根目录执行。需要 xmake 2.9+、clang-cl、Visual Studio C++ Build Tools（含 x86/x64 工具、MASM 和库）、Windows SDK。打包使用 Windows 自带的 `tar.exe`。
 
 ```powershell
-xmake f -m release -y
-xmake
-.\build\bin\release\TestSandbox.exe --self-test
+xmake f -P . -m release -y
+xmake build -P .
+xmake test -P . -v
+xmake build -P . dist
 ```
 
-构建产物位于 `build/bin/release/`：
+构建输出位于 `build/bin/release/`。完整构建包含 x86 和 x64 两套运行文件，测试程序为 x64。只构建 `dist` 也会先构建所需的两套运行文件。
 
-| 产物 | 说明 |
-| :--- | :--- |
-| `ProtoInputLoader64.dll` / `ProtoInputLoader32.dll` | 核心纯 C ABI 控制库（`include/MaaProtoInput.h`） |
-| `ProtoInputHooks64.dll` / `ProtoInputHooks32.dll` | 进程内输入虚拟化与隔离载荷（x64 / x86） |
-| `ProtoInputIJ64.exe` / `ProtoInputIJ32.exe` / `ProtoInputIJP*.dll` | 跨位数附加辅助进程与代理库 |
-| `MaaProtoController.dll` | MaaFramework 6.1+ 标准 `CustomController` 插件与 C 组合封装（`include/MaaProtoController.h`） |
-| `ProtoInputHost.exe` | 支持 Per-Monitor V2 HiDPI 的轻量可视化测试面板 |
-| `TestSandbox.exe` | GDI 交互式状态靶场窗口 / `--self-test` 端到端回归测试器 |
+自检需要交互式 Windows 桌面。运行 `TestSandbox.exe --self-test` 时，测试进程创建自己的窗口和独立的目标子进程，检查运行库版本、焦点、光标、鼠标、键盘、文本、Raw Input、断开与重新连接。测试期间请勿点击测试窗口。直接启动 `TestSandbox.exe` 可以查看窗口收到的输入事件。
 
-## 使用方式
+## SDK 和运行时
 
-### 1. Python 组合已有截图器（推荐第三方接入方式）
+`xmake build -P . dist` 只接受 Release 配置，在 `build/dist/` 生成以下文件。两个 ZIP 应取自同一次构建。
 
-`MaaProtoInput` 仅负责输入，在调用侧可直接组合 `Win32Controller`（如 `FramePool` / `PrintWindow`）或任意返回 BGR `numpy.ndarray` 的截图函数：
+| 文件 | 用途 |
+| --- | --- |
+| `MaaProtoInput-sdk-<version>-windows.zip` | 编译时使用的 `include/MaaProtoInput.h` 和 `lib/ProtoInputLoader{32,64}.lib` |
+| `MaaProtoInput-runtime-<version>-windows.zip` | 部署时使用的 `bin/`，含两种架构的 Loader、Hooks、IJ、IJP |
+| `SHA256SUMS` | 两个 ZIP 的 SHA-256 校验值 |
 
-```python
-from maa.controller import Win32Controller
-from maa.define import MaaWin32ScreencapMethodEnum, MaaWin32InputMethodEnum
-from maa_proto_input import MaaProtoCustomController
+本地可以直接使用 `build/dist/sdk` 和 `build/dist/runtime`。发布时只取清单中的 ZIP，避免带入旧产物。两个包均附带许可证和 [来源说明](NOTICE.md)。对外发布前请核对 EasyHook 汇编文件的独立许可声明和构建头文件的来源。
 
-# 1. 使用现有成熟的后台截图控制器（输入置空）
-screencap_ctrl = Win32Controller(
-    hWnd=target_hwnd,
-    screencap_method=MaaWin32ScreencapMethodEnum.FramePool,
-    mouse_method=MaaWin32InputMethodEnum.None_,
-    keyboard_method=MaaWin32InputMethodEnum.None_,
-)
-screencap_ctrl.post_connection().wait()
+### C 接口
 
-# 2. 组合 MaaProtoInput 输入控制器并交由 Tasker 绑定使用
-controller = MaaProtoCustomController(
-    hwnd=target_hwnd,
-    screencap=screencap_ctrl,
-    runtime_dir="path/to/build/bin/release",
-    detach_on_inactive=True,
-)
-controller.post_connection().wait()
+调用方按自身位数链接 Loader 的导入库，并确保进程能够加载对应 DLL。推荐将同一版本 `bin/` 下的运行文件放在一起。完整接口和结构体说明见 [MaaProtoInput.h](include/MaaProtoInput.h)。
+
+```c
+#include <MaaProtoInput.h>
+
+int check_runtime(void)
+{
+    if (MaaProtoInput_GetAbiVersion() != MAAPROTO_INPUT_ABI_VERSION)
+        return 0;
+
+    MaaProtoConfig config;
+    MaaProtoInput_GetDefaultConfig(&config);
+    return config.struct_size == sizeof(config);
+}
 ```
 
-### 2. MaaFramework 6.1+ 原生插件加载（`CustomController.from_library` / `interface.json`）
+- 引擎版本沿用 `xmake.lua` 中的项目版本。引擎发布标签约定为 `proto-v<version>`，上层按版本和 SHA-256 固定依赖。
+- 公开 C ABI 从 1 开始编号。签名、结构体布局或调用约定发生不兼容变化时递增。内部通信协议独立编号。动态加载时，缺少版本导出或版本不匹配都应在创建会话前报错。
+- 通过 `MaaProtoInput_AttachWindow` 获取进程内会话句柄，使用 `UpdateConfig` 和 `GetStatus` 更新配置、读取状态。调用失败时在同一线程读取 `MaaProtoInput_GetLastError`，完成操作后使用 `MaaProtoInput_Detach` 释放会话。
 
-`MaaProtoController.dll` 导出了标准 `GetApiVersion` / `CreateCustomController` / `ReleaseCustomController` 接口。当配置 `screencap_method` 且宿主已加载 `MaaFramework.dll` 时，插件会自动通过宿主动态解析并委托内置 Win32 截图单元完成截图：
+### Python
 
-```python
-from maa.controller import CustomController
-
-controller = CustomController.from_library(
-    "path/to/MaaProtoController.dll",
-    {
-        "hwnd": "0x123456",            # 或使用 "window_title" / "class_name"
-        "screencap_method": "FramePool",
-        "detach_on_inactive": True,
-    },
-)
-```
-
-### 3. 纯 C ABI 接入（供自维护版 MaaFramework 集成）
-
-直接包含 `include/MaaProtoInput.h` 并链接 `ProtoInputLoader64.lib`（或运行时动态加载 `ProtoInputLoader64.dll`），即可调用 `MaaProtoInput_AttachWindow`、`MaaProtoInput_TouchDown/Move/Up`、`MaaProtoInput_Scroll`、`MaaProtoInput_RelativeMove`、`MaaProtoInput_KeyDown/Up`、`MaaProtoInput_InputText` 与 `MaaProtoInput_Detach`。
+[bindings/python](bindings/python) 提供使用标准库 ctypes 的 x64 Loader 绑定，源码包不包含 DLL。传入运行时的 `bin/` 目录即可使用 `MaaProtoSession`。绑定在读取结构体前检查 Loader 的 ABI 版本。
