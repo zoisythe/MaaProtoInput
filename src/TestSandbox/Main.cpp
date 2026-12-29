@@ -19,6 +19,7 @@ struct Sample
 {
     HWND window;
     bool active, focus, foreground, focused, left, a, registrations;
+    unsigned appActivations, windowActivations;
     POINT cursor;
     struct MouseEvent
     {
@@ -156,8 +157,14 @@ LRESULT CALLBACK Procedure(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             return SendMessageW(h, WM_SETCURSOR, (WPARAM)h, MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
         }
         return 0;
+    case WM_ACTIVATEAPP:
+        if (wp)
+            ++state.appActivations;
+        break;
     case WM_ACTIVATE:
         state.active = LOWORD(wp) != WA_INACTIVE;
+        if (state.active)
+            ++state.windowActivations;
         if (game)
             Hide(state.active);
         break;
@@ -404,13 +411,18 @@ struct Test
     {
         if (!Check(MaaProtoInput_GetAbiVersion() == MAAPROTO_INPUT_ABI_VERSION, "loader ABI version"))
             return false;
-        if (!Check(Start(), "foreground controller and background sandbox") || !Attach())
+        if (!Check(Start(), "background sandbox ready"))
+            return false;
+        Read(true); // Exclude window creation events from the activation counts.
+        if (!Attach())
             return false;
         MaaProtoStatus status{sizeof(status)};
         Check(MaaProtoInput_GetStatus(session, &status) && status.connected == 1 && status.session_active == 1 &&
                   status.raw_input_mouse_subscribed == 1 && status.raw_input_keyboard_subscribed == 1,
               "active session and both Raw Input subscriptions");
         Read();
+        Check(shared->appActivations && !shared->windowActivations,
+              "initial app notification without activating the window");
         const bool realForeground = GetForegroundWindow() == target;
         const bool controllerFocus = GetFocus() == target;
         if (!Check(shared->foreground && shared->focused && !realForeground && !controllerFocus,
@@ -477,6 +489,15 @@ struct Test
         Check(MaaProtoInput_Click(session, 400, 300, MaaProtoMouseButton_Right, 20) &&
                   Await([](auto &s) { return At(s.mouse[3], 400, 300) && At(s.mouse[4], 400, 300); }),
               "right click (400,300) after re-attach");
+        Check(GetForegroundWindow() != target, "re-attach leaves target in background");
+        Read(true);
+        MaaProtoConfig config{};
+        MaaProtoInput_GetDefaultConfig(&config);
+        config.flags |= MaaProtoFlag_FocusMessageLoop;
+        Check(MaaProtoInput_UpdateConfig(session, &config) &&
+                  Await([](const auto &s) { return s.appActivations >= 2; }) &&
+                  !shared->windowActivations && shared->foreground && shared->focused && GetForegroundWindow() != target,
+              "periodic focus notifications leave target in background");
         return Detach() && passed;
     }
 };

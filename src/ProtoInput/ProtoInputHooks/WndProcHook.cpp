@@ -88,9 +88,9 @@ void RestoreDesktopCursorOnGuiThread() noexcept
 
 void DispatchInitialFocusOnGuiThread(HWND hwnd) noexcept
 {
+	// DefWindowProc can give the target real keyboard focus on WM_ACTIVATE(WA_ACTIVE).
 	CallOrigWndProc(hwnd, WM_ACTIVATEAPP, TRUE, 0);
 	CallOrigWndProc(hwnd, WM_NCACTIVATE, TRUE, 0);
-	CallOrigWndProc(hwnd, WM_ACTIVATE, MAKEWPARAM(WA_ACTIVE, 0), 0);
 	CallOrigWndProc(hwnd, WM_SETFOCUS, 0, 0);
 }
 

@@ -50,6 +50,7 @@ int check_runtime(void)
 - 引擎版本沿用 `xmake.lua` 中的项目版本。引擎发布标签约定为 `proto-v<version>`，上层按版本和 SHA-256 固定依赖。
 - 公开 C ABI 从 1 开始编号。签名、结构体布局或调用约定发生不兼容变化时递增。内部通信协议独立编号。动态加载时，缺少版本导出或版本不匹配都应在创建会话前报错。
 - 通过 `MaaProtoInput_AttachWindow` 获取进程内会话句柄，使用 `UpdateConfig` 和 `GetStatus` 更新配置、读取状态。调用失败时在同一线程读取 `MaaProtoInput_GetLastError`，完成操作后使用 `MaaProtoInput_Detach` 释放会话。
+- 默认焦点通知及可选周期通知均不合成 `WM_ACTIVATE(WA_ACTIVE)`，避免目标窗口的默认消息处理触发真实前台切换。依赖该特定消息的应用需要单独验证。
 
 ### Python
 
