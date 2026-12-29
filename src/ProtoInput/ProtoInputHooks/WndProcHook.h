@@ -12,6 +12,8 @@ class WndProcHook final : public Hook
 private:
 	HookInfo hookInfoSetWindowLongW{};
 	HookInfo hookInfoSetWindowLongA{};
+	HookInfo hookInfoDefWindowProcW{};
+	HookInfo hookInfoDefWindowProcA{};
 #ifdef _WIN64
 	HookInfo hookInfoSetWindowLongPtrW{};
 	HookInfo hookInfoSetWindowLongPtrA{};

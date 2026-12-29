@@ -42,9 +42,9 @@ DWORD WINAPI FocusLoopThreadProc(LPVOID)
 			HWND hwnd = SessionState::GetTargetHwnd();
 			if (hwnd != nullptr && IsWindow(hwnd))
 			{
-				// As on initial attach, avoid WM_ACTIVATE: DefWindowProc may activate the real window.
 				PostMessageW(hwnd, WM_ACTIVATEAPP, TRUE, 0);
 				PostMessageW(hwnd, WM_NCACTIVATE, TRUE, 0);
+				PostMessageW(hwnd, WM_ACTIVATE, MAKEWPARAM(WA_ACTIVE, 0), 0);
 				PostMessageW(hwnd, WM_SETFOCUS, 0, 0);
 			}
 		}

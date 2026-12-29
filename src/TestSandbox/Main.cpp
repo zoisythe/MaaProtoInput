@@ -382,9 +382,9 @@ struct Test
             return false;
         }
         Read();
-        Check(shared->foreground && shared->focused && shared->appActivations && !shared->windowActivations &&
-                  GetForegroundWindow() != target,
-              "virtual focus without foreground activation");
+        Check(shared->active && shared->focus && shared->foreground && shared->focused && shared->appActivations &&
+                  shared->windowActivations && GetForegroundWindow() != target,
+              "virtual focus and WM_ACTIVATE without foreground activation");
 
         CURSORINFO before{sizeof(before)}, after{sizeof(after)};
         Check(GetCursorInfo(&before) && SendMessageW(target, ProbeCursor, 0, 0) && GetCursorInfo(&after) &&
@@ -397,14 +397,44 @@ struct Test
                   return s.mouse[1].count && s.mouse[2].count && s.mouse[2].pos.x == 320 && s.mouse[2].pos.y == 240 &&
                          (s.rawFlags & both) == both && s.cursor.x == 320 && s.cursor.y == 240;
               }), "click via window messages, Raw Input and virtual cursor");
+
+        POINT screen = shared->cursor;
+        Read(true);
+        Check(ClientToScreen(target, &screen) && MaaProtoInput_Scroll(session, 120, -240) && Await([screen](const auto &s) {
+                  return s.mouse[7].count && s.mouse[7].pos.x == screen.x && s.mouse[7].pos.y == screen.y &&
+                         s.mouse[7].delta == -240 && s.mouse[8].count && s.mouse[8].pos.x == screen.x &&
+                         s.mouse[8].pos.y == screen.y && s.mouse[8].delta == 120;
+              }), "scroll deltas and screen coordinates");
+
+        Read(true);
+        Check(MaaProtoInput_RelativeMove(session, 45, -30) && Await([](const auto &s) {
+                  return s.dx == 45 && s.dy == -30;
+              }), "raw relative motion");
+
         Check(MaaProtoInput_KeyDown(session, 'A') && Await([](const auto &s) { return s.keys[0] == 'A' && s.a; }) &&
                   MaaProtoInput_KeyUp(session, 'A') && Await([](const auto &s) { return s.keys[1] == 'A' && !s.a; }),
               "key messages and held state");
 
         Read(true);
-        bool posted = PostMessageW(target, WM_CHAR, L'Z', 1);
+        Check(MaaProtoInput_InputText(session, "Hello中文123!") &&
+                  Await([](const auto &s) { return wcscmp(s.text, L"Hello中文123!") == 0; }),
+              "UTF-8 text input");
+
         Read(true);
-        Check(posted && !shared->text[0], "external input blocked");
+        bool posted = PostMessageW(target, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(10, 10)) &&
+                      PostMessageW(target, WM_CHAR, L'Z', 1);
+        Read(true);
+        Check(posted && !shared->mouse[1].count && !shared->text[0], "external input blocked");
+
+        Read(true);
+        MaaProtoConfig config{};
+        MaaProtoInput_GetDefaultConfig(&config);
+        config.flags |= MaaProtoFlag_FocusMessageLoop;
+        Check(MaaProtoInput_UpdateConfig(session, &config) &&
+                  Await([](const auto &s) { return s.appActivations >= 2 && s.windowActivations >= 2; }) &&
+                  shared->active && shared->foreground && shared->focused && GetForegroundWindow() != target,
+              "UpdateConfig periodic focus with WM_ACTIVATE stays in background");
+
         Check(MaaProtoInput_Detach(session), "detach");
         session = 0;
         Check(PostMessageW(target, WM_CHAR, L'Z', 1) && Await([](const auto &s) {
@@ -412,13 +442,16 @@ struct Test
               }), "external input and Raw Input registrations restored");
 
         Read(true);
-        MaaProtoConfig config{};
-        MaaProtoInput_GetDefaultConfig(&config);
-        config.flags |= MaaProtoFlag_FocusMessageLoop;
-        session = MaaProtoInput_AttachWindow(target, nullptr, &config);
-        Check(session && Await([](const auto &s) { return s.appActivations >= 2; }) &&
-                  !shared->windowActivations && shared->foreground && shared->focused && GetForegroundWindow() != target,
-              "re-attach and periodic focus stay in background");
+        session = MaaProtoInput_AttachWindow(target, nullptr, nullptr);
+        Check(session != 0 && Await([](const auto &s) { return s.windowActivations >= 1; }) &&
+                  GetForegroundWindow() != target &&
+                  MaaProtoInput_Click(session, 400, 300, MaaProtoMouseButton_Right, 20) &&
+                  Await([](const auto &s) {
+                      return s.mouse[3].count && s.mouse[4].count && s.mouse[4].pos.x == 400 && s.mouse[4].pos.y == 300;
+                  }),
+              "re-attach stays in background and delivers input");
+        Check(MaaProtoInput_Detach(session), "second detach");
+        session = 0;
         return true;
     }
 };

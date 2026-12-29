@@ -23,6 +23,43 @@ std::atomic<HWND> g_subclassedHwnd{ nullptr };
 std::atomic<WNDPROC> g_origWndProc{ nullptr };
 std::atomic<bool> g_isUnicodeWindow{ true };
 std::atomic<int> g_cursorAdjustDelta{ 0 };
+thread_local bool g_suppressDefActivate = false;
+
+class ScopedSuppressDefActivate
+{
+private:
+	bool prev_;
+
+public:
+	ScopedSuppressDefActivate() noexcept
+		: prev_(g_suppressDefActivate)
+	{
+		g_suppressDefActivate = true;
+	}
+
+	~ScopedSuppressDefActivate() noexcept
+	{
+		g_suppressDefActivate = prev_;
+	}
+
+	ScopedSuppressDefActivate(const ScopedSuppressDefActivate&) = delete;
+	ScopedSuppressDefActivate& operator=(const ScopedSuppressDefActivate&) = delete;
+};
+
+bool ShouldSuppressDefActivate(HWND hWnd, UINT msg, WPARAM wParam) noexcept
+{
+	if (msg != WM_ACTIVATE || LOWORD(wParam) == WA_INACTIVE)
+		return false;
+	if (!SessionState::IsActiveWithFlag(MaaProtoFlag_FakeFocus))
+		return false;
+	if (hWnd == nullptr || hWnd != SessionState::GetTargetHwnd())
+		return false;
+	if (g_suppressDefActivate)
+		return true;
+
+	ScopedInternalBypass bypass;
+	return GetForegroundWindow() != hWnd;
+}
 
 UINT GetInternalMessage() noexcept
 {
@@ -88,9 +125,13 @@ void RestoreDesktopCursorOnGuiThread() noexcept
 
 void DispatchInitialFocusOnGuiThread(HWND hwnd) noexcept
 {
-	// DefWindowProc can give the target real keyboard focus on WM_ACTIVATE(WA_ACTIVE).
 	CallOrigWndProc(hwnd, WM_ACTIVATEAPP, TRUE, 0);
 	CallOrigWndProc(hwnd, WM_NCACTIVATE, TRUE, 0);
+	{
+		// Deliver WM_ACTIVATE to the target WndProc while preventing DefWindowProc from calling NtUserSetFocus.
+		ScopedSuppressDefActivate suppress;
+		CallOrigWndProc(hwnd, WM_ACTIVATE, MAKEWPARAM(WA_ACTIVE, 0), 0);
+	}
 	CallOrigWndProc(hwnd, WM_SETFOCUS, 0, 0);
 }
 
@@ -314,6 +355,20 @@ LONG WINAPI Hook_SetWindowLongA(HWND hWnd, int nIndex, LONG dwNewLong)
 
 	return SetWindowLongA(hWnd, nIndex, dwNewLong);
 }
+
+LRESULT WINAPI Hook_DefWindowProcW(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+	if (ShouldSuppressDefActivate(hWnd, msg, wParam))
+		return 0;
+	return DefWindowProcW(hWnd, msg, wParam, lParam);
+}
+
+LRESULT WINAPI Hook_DefWindowProcA(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+	if (ShouldSuppressDefActivate(hWnd, msg, wParam))
+		return 0;
+	return DefWindowProcA(hWnd, msg, wParam, lParam);
+}
 } // namespace
 
 void WndProcHook::InstallImpl()
@@ -321,6 +376,8 @@ void WndProcHook::InstallImpl()
 	GetInternalMessage();
 	hookInfoSetWindowLongW = std::get<1>(InstallNamedHook(L"user32.dll", "SetWindowLongW", Hook_SetWindowLongW));
 	hookInfoSetWindowLongA = std::get<1>(InstallNamedHook(L"user32.dll", "SetWindowLongA", Hook_SetWindowLongA));
+	hookInfoDefWindowProcW = std::get<1>(InstallNamedHook(L"user32.dll", "DefWindowProcW", Hook_DefWindowProcW));
+	hookInfoDefWindowProcA = std::get<1>(InstallNamedHook(L"user32.dll", "DefWindowProcA", Hook_DefWindowProcA));
 #ifdef _WIN64
 	hookInfoSetWindowLongPtrW = std::get<1>(InstallNamedHook(L"user32.dll", "SetWindowLongPtrW", Hook_SetWindowLongPtrW));
 	hookInfoSetWindowLongPtrA = std::get<1>(InstallNamedHook(L"user32.dll", "SetWindowLongPtrA", Hook_SetWindowLongPtrA));
@@ -331,6 +388,8 @@ void WndProcHook::UninstallImpl()
 {
 	UninstallHook(&hookInfoSetWindowLongW);
 	UninstallHook(&hookInfoSetWindowLongA);
+	UninstallHook(&hookInfoDefWindowProcW);
+	UninstallHook(&hookInfoDefWindowProcA);
 #ifdef _WIN64
 	UninstallHook(&hookInfoSetWindowLongPtrW);
 	UninstallHook(&hookInfoSetWindowLongPtrA);
