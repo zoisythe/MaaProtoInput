@@ -1,51 +1,77 @@
 #include "Config.h"
 #include <MaaFramework/MaaAPI.h>
 #include <MaaPlugin/MaaCustomControllerPlugin.h>
+#include <meojson/json.hpp>
 #include <format>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <utility>
 
 namespace {
-using Capture = std::unique_ptr<MaaController, decltype(&MaaControllerDestroy)>;
+using Capture = std::shared_ptr<MaaController>;
+
+Capture make_capture(MaaController* raw)
+{
+    return {raw, MaaControllerDestroy};
+}
 
 bool succeeded(MaaController* ctrl, MaaCtrlId id)
 {
     return id != MaaInvalidId && MaaControllerWait(ctrl, id) == MaaStatus_Succeeded;
 }
 
+std::string proto_error(const char* fallback)
+{
+    const char* err = MaaProtoInput_GetLastError();
+    return (err && *err) ? std::string(err) : std::string(fallback);
+}
+
+bool is_live_target(HWND hwnd, DWORD pid) noexcept
+{
+    DWORD current = 0;
+    return hwnd != nullptr && GetWindowThreadProcessId(hwnd, &current) && current == pid;
+}
+
 struct Controller
 {
     const ControllerConfig config;
-    std::mutex mutex;
-    Capture capture {nullptr, MaaControllerDestroy};
+    // Lock hierarchy: capture_mutex -> session_mutex -> state_mutex (leaf lock, never held during waits or IPC).
+    std::mutex capture_mutex;
+    std::mutex session_mutex;
+    mutable std::mutex state_mutex;
+    Capture capture;
     HWND hwnd = nullptr;
     DWORD pid = 0;
     MaaProtoSessionHandle session = 0;
+    std::string last_error;
 
     explicit Controller(ControllerConfig c) : config(std::move(c)) {}
-    ~Controller() { detach(); }
 
-    bool detach()
+    ~Controller()
     {
-        auto handle = std::exchange(session, 0);
-        return !handle || MaaProtoInput_Detach(handle);
+        std::lock_guard cap_lock(capture_mutex);
+        std::lock_guard sess_lock(session_mutex);
+        detach_session_locked();
+        std::lock_guard state_lock(state_mutex);
+        capture.reset();
+        hwnd = nullptr;
+        pid = 0;
     }
 
-    bool same_target() const
+    void set_error(std::string message)
     {
-        DWORD current = 0;
-        return capture && GetWindowThreadProcessId(hwnd, &current) && current == pid;
+        std::lock_guard lock(state_mutex);
+        last_error = std::move(message);
     }
 
-    bool connected() const
+    bool same_target_locked() const noexcept
     {
-        // Inactive may release input while the Tasker still needs a connected controller.
-        return same_target() && MaaControllerConnected(capture.get()) && (!session || MaaProtoInput_IsConnected(session));
+        return capture && is_live_target(hwnd, pid);
     }
 
-    HWND resolve_target() const
+    HWND resolve_target() const noexcept
     {
         if (config.hwnd)
             return config.hwnd;
@@ -53,54 +79,192 @@ struct Controller
                            config.title.empty() ? nullptr : config.title.c_str());
     }
 
-    bool connect()
+    HWND current_or_resolved_target() const noexcept
     {
-        if (session && connected())
-            return true;
-        detach();
-        capture.reset();
-        hwnd = nullptr;
-        HWND target = resolve_target();
-        DWORD process = 0;
-        if (!target || !GetWindowThreadProcessId(target, &process))
-            return false;
-
-        Capture next(MaaWin32ControllerCreate(target, MaaWin32ScreencapMethod_FramePool,
-                                               MaaWin32InputMethod_None, MaaWin32InputMethod_None), MaaControllerDestroy);
-        bool raw = true;
-        if (!next || !MaaControllerSetOption(next.get(), MaaCtrlOption_ScreenshotUseRawSize, &raw, sizeof(raw))
-            || !succeeded(next.get(), MaaControllerPostConnection(next.get())))
-            return false;
-        auto handle = MaaProtoInput_AttachWindow(target, nullptr, &config.input);
-        if (!handle)
-            return false;
-
-        hwnd = target;
-        pid = process;
-        capture = std::move(next);
-        session = handle;
-        return true;
+        {
+            std::lock_guard lock(state_mutex);
+            if (hwnd)
+                return hwnd;
+        }
+        return resolve_target();
     }
 
-    bool resume()
+    bool detach_session_locked()
     {
-        if (!same_target())
-            return false;
-        if (!session) {
-            session = MaaProtoInput_AttachWindow(hwnd, nullptr, &config.input);
-            if (!session)
-                capture.reset();
+        MaaProtoSessionHandle handle = 0;
+        {
+            std::lock_guard lock(state_mutex);
+            handle = std::exchange(session, 0);
         }
-        return session != 0;
+        return !handle || MaaProtoInput_Detach(handle);
+    }
+
+    MaaProtoSessionHandle resume_session_locked()
+    {
+        HWND target = nullptr;
+        DWORD target_pid = 0;
+        {
+            std::lock_guard lock(state_mutex);
+            if (!same_target_locked()) {
+                last_error = "Controller is not connected to a live target window";
+                return 0;
+            }
+            if (session)
+                return session;
+            target = hwnd;
+            target_pid = pid;
+        }
+
+        auto handle = MaaProtoInput_AttachWindow(target, nullptr, &config.input);
+        if (!handle) {
+            auto err = proto_error("MaaProtoInput_AttachWindow failed");
+            std::lock_guard lock(state_mutex);
+            capture.reset();
+            last_error = std::move(err);
+            return 0;
+        }
+
+        bool valid = false;
+        {
+            std::lock_guard lock(state_mutex);
+            if (capture && hwnd == target && pid == target_pid && is_live_target(target, target_pid)) {
+                session = handle;
+                last_error.clear();
+                valid = true;
+            }
+        }
+        if (!valid) {
+            MaaProtoInput_Detach(handle);
+            set_error("Target window changed or closed while resuming input session");
+            return 0;
+        }
+        return handle;
+    }
+
+    MaaProtoSessionHandle resume_session()
+    {
+        {
+            std::lock_guard lock(state_mutex);
+            if (!same_target_locked()) {
+                last_error = "Controller is not connected to a live target window";
+                return 0;
+            }
+            if (session)
+                return session;
+        }
+        std::lock_guard sess_lock(session_mutex);
+        return resume_session_locked();
+    }
+
+    bool connected() const
+    {
+        Capture cap;
+        HWND target = nullptr;
+        DWORD target_pid = 0;
+        MaaProtoSessionHandle s = 0;
+        {
+            std::lock_guard lock(state_mutex);
+            cap = capture;
+            target = hwnd;
+            target_pid = pid;
+            s = session;
+        }
+        if (!cap || !is_live_target(target, target_pid))
+            return false;
+        // Inactive may release input while the Tasker still needs a connected controller.
+        return MaaControllerConnected(cap.get()) && (!s || MaaProtoInput_IsConnected(s));
+    }
+
+    bool connect()
+    {
+        std::lock_guard cap_lock(capture_mutex);
+        std::lock_guard sess_lock(session_mutex);
+
+        Capture existing_cap;
+        MaaProtoSessionHandle existing_session = 0;
+        {
+            std::lock_guard lock(state_mutex);
+            if (same_target_locked()) {
+                existing_cap = capture;
+                existing_session = session;
+            }
+        }
+        if (existing_cap && MaaControllerConnected(existing_cap.get())) {
+            if (existing_session && MaaProtoInput_IsConnected(existing_session)) {
+                set_error({});
+                return true;
+            }
+            if (!existing_session) {
+                // Re-attach input on demand without recreating the active capture session.
+                return resume_session_locked() != 0;
+            }
+        }
+
+        detach_session_locked();
+        {
+            std::lock_guard lock(state_mutex);
+            capture.reset();
+            hwnd = nullptr;
+            pid = 0;
+        }
+
+        HWND target = resolve_target();
+        DWORD process = 0;
+        if (!target || !GetWindowThreadProcessId(target, &process)) {
+            set_error("Target window not found or invalid");
+            return false;
+        }
+
+        // Attach input first so background-paused windows receive FakeFocus and render frames before capture probes them.
+        auto handle = MaaProtoInput_AttachWindow(target, nullptr, &config.input);
+        if (!handle) {
+            set_error(proto_error("MaaProtoInput_AttachWindow failed"));
+            return false;
+        }
+
+        Capture next = make_capture(MaaWin32ControllerCreate(
+            target, config.screencap_method, MaaWin32InputMethod_None, MaaWin32InputMethod_None));
+        bool raw = true;
+        if (!next || !MaaControllerSetOption(next.get(), MaaCtrlOption_ScreenshotUseRawSize, &raw, sizeof(raw))
+            || !succeeded(next.get(), MaaControllerPostConnection(next.get()))) {
+            MaaProtoInput_Detach(handle);
+            set_error(std::format("Capture connection failed ({})", screencap_method_name(config.screencap_method)));
+            return false;
+        }
+
+        {
+            std::lock_guard lock(state_mutex);
+            hwnd = target;
+            pid = process;
+            capture = std::move(next);
+            session = handle;
+            last_error.clear();
+        }
+        return true;
     }
 
     bool inactive()
     {
-        if (!capture)
+        std::lock_guard cap_lock(capture_mutex);
+        std::lock_guard sess_lock(session_mutex);
+
+        Capture cap;
+        {
+            std::lock_guard lock(state_mutex);
+            cap = capture;
+        }
+        if (!cap)
             return true;
-        bool ok = succeeded(capture.get(), MaaControllerPostInactive(capture.get()));
-        if (config.detach_on_inactive && !detach()) {
+
+        bool ok = succeeded(cap.get(), MaaControllerPostInactive(cap.get()));
+        if (!ok)
+            set_error("Capture inactive failed");
+
+        if (config.detach_on_inactive && !detach_session_locked()) {
+            auto err = proto_error("MaaProtoInput_Detach failed");
+            std::lock_guard lock(state_mutex);
             capture.reset();
+            last_error = std::move(err);
             return false;
         }
         return ok;
@@ -108,28 +272,83 @@ struct Controller
 
     bool screencap(MaaImageBuffer* out)
     {
-        return out && resume() && succeeded(capture.get(), MaaControllerPostScreencap(capture.get()))
-               && MaaControllerCachedImage(capture.get(), out);
+        if (!out)
+            return false;
+
+        std::lock_guard cap_lock(capture_mutex);
+        if (!resume_session())
+            return false;
+
+        Capture cap;
+        {
+            std::lock_guard lock(state_mutex);
+            cap = capture;
+        }
+        if (!cap)
+            return false;
+
+        if (!succeeded(cap.get(), MaaControllerPostScreencap(cap.get())) || !MaaControllerCachedImage(cap.get(), out)) {
+            set_error(std::format("Capture screencap failed ({})", screencap_method_name(config.screencap_method)));
+            return false;
+        }
+        return true;
     }
 
     bool info(MaaStringBuffer* out) const
     {
-        if (!out || !same_target())
+        if (!out)
             return false;
-        auto text = std::format(
-            R"({{"backend":"MaaProtoInput","screencap_method":"FramePool","hwnd":"0x{:X}","pid":{},"attached":{})",
-            reinterpret_cast<uintptr_t>(hwnd), pid, session != 0);
-        if (session) {
-            MaaProtoStatus status {sizeof(status)};
-            if (!MaaProtoInput_GetStatus(session, &status))
-                return false;
-            text += std::format(R"(,"client_width":{},"client_height":{},"physical_width":{},"physical_height":{},)"
-                                R"("virtual_mouse_x":{},"virtual_mouse_y":{},"events":{})",
-                                status.client_width, status.client_height, status.physical_width, status.physical_height,
-                                status.virtual_mouse_x, status.virtual_mouse_y, status.synthesized_events_count);
+
+        Capture cap;
+        HWND target = nullptr;
+        DWORD target_pid = 0;
+        MaaProtoSessionHandle s = 0;
+        std::string err;
+        {
+            std::lock_guard lock(state_mutex);
+            cap = capture;
+            target = hwnd;
+            target_pid = pid;
+            s = session;
+            err = last_error;
         }
-        text += '}';
-        return MaaStringBufferSet(out, text.c_str());
+
+        const bool live = cap && is_live_target(target, target_pid);
+        bool is_connected = live && MaaControllerConnected(cap.get());
+
+        json::object obj;
+        obj["backend"] = "MaaProtoInput";
+        obj["screencap_method"] = screencap_method_name(config.screencap_method);
+        obj["attached"] = (s != 0);
+        if (target) {
+            obj["hwnd"] = std::format("0x{:X}", reinterpret_cast<uintptr_t>(target));
+            obj["pid"] = static_cast<uint64_t>(target_pid);
+        }
+
+        if (s != 0) {
+            MaaProtoStatus status {sizeof(status)};
+            if (MaaProtoInput_GetStatus(s, &status)) {
+                obj["client_width"] = status.client_width;
+                obj["client_height"] = status.client_height;
+                obj["physical_width"] = status.physical_width;
+                obj["physical_height"] = status.physical_height;
+                obj["virtual_mouse_x"] = status.virtual_mouse_x;
+                obj["virtual_mouse_y"] = status.virtual_mouse_y;
+                obj["events"] = status.synthesized_events_count;
+                is_connected = is_connected && (status.session_active != 0);
+            }
+            else {
+                is_connected = false;
+                if (err.empty())
+                    err = proto_error("MaaProtoInput_GetStatus failed");
+            }
+        }
+
+        obj["connected"] = is_connected;
+        if (!err.empty())
+            obj["last_error"] = err;
+
+        return MaaStringBufferSet(out, obj.to_string().c_str());
     }
 };
 
@@ -139,9 +358,7 @@ MaaBool guarded(void* arg, F fn) noexcept
     if (!arg)
         return false;
     try {
-        auto& c = *static_cast<Controller*>(arg);
-        std::lock_guard lock(c.mutex);
-        return std::invoke(fn, c);
+        return std::invoke(fn, *static_cast<Controller*>(arg));
     }
     catch (...) {
         return false;
@@ -149,9 +366,18 @@ MaaBool guarded(void* arg, F fn) noexcept
 }
 
 template<typename F, typename... Args>
-MaaBool input(void* arg, F fn, Args... args)
+MaaBool input(void* arg, F fn, Args... args) noexcept
 {
-    return guarded(arg, [&](Controller& c) { return c.resume() && fn(c.session, args...); });
+    return guarded(arg, [&](Controller& c) {
+        auto s = c.resume_session();
+        if (!s)
+            return false;
+        if (!fn(s, args...)) {
+            c.set_error(proto_error("MaaProtoInput call failed"));
+            return false;
+        }
+        return true;
+    });
 }
 
 MaaBool app(const char* intent, void*) { return !intent || !*intent; }
@@ -162,7 +388,7 @@ const MaaCustomControllerCallbacks callbacks {
     .request_uuid = [](void* a, MaaStringBuffer* out) {
         return guarded(a, [&](Controller& c) {
             // MaaFramework also asks for a UUID before executing the connection job.
-            HWND target = c.hwnd ? c.hwnd : c.resolve_target();
+            HWND target = c.current_or_resolved_target();
             return out && target && MaaStringBufferSet(out, std::format("MaaProtoInput:0x{:X}", uintptr_t(target)).c_str());
         });
     },

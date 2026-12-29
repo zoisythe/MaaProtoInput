@@ -1,6 +1,6 @@
 # MaaProtoInput
 
-Windows x64 的 MaaFramework Custom Controller。插件使用独立的 ProtoInput 引擎控制后台窗口，截图固定委托给 MaaFramework 的 Win32 FramePool。目标窗口可以被其他应用遮挡，建议保持窗口化且不最小化。
+Windows x64 的 MaaFramework Custom Controller。插件使用独立的 ProtoInput 引擎控制后台窗口，截图默认委托给 MaaFramework 的 Win32 `FramePool`（支持配置 `PrintWindow` 作为兼容回退）。目标窗口可以被其他应用遮挡，建议保持窗口化且不最小化。
 
 ## 使用
 
@@ -42,15 +42,16 @@ if not controller.post_connection().wait().succeeded:
 | JSON 字段 | 含义 |
 | --- | --- |
 | `hwnd` | 非零整数或带 `0x` 前缀的十六进制字符串 |
-| `window_title`、`class_name` | 不传 `hwnd` 时至少提供一项，使用 `FindWindowW` 精确匹配顶层窗口 |
+| `window_title`、`class_name` | 不传 `hwnd` 时至少提供一项非空值，空字符串视为未设置，使用 `FindWindowW` 精确匹配顶层窗口 |
+| `screencap_method` | 可选，默认 `"FramePool"`；静止画面或 WGC 不兼容窗口可切换为 `"PrintWindow"` |
 | `detach_on_inactive` | 默认 `false`。设为 `true` 后，任务队列清空时解除输入隔离，下一次截图或输入自动恢复 |
 | `flags` | 可选的引擎输入标志位，默认使用 SDK 的 `MaaProtoFlag_Default` |
 | `focus_loop_interval_ms` | 正整数，默认 50，仅在启用周期焦点通知时生效 |
 
-目标选择方式互斥。旧配置中的 `"screencap_method": "FramePool"` 仍可使用。其他截图方式、未知字段和无效类型会导致插件创建失败。旧版的 `runtime_dir`、`features`、`click_hold_ms`、`input_width` 和 `input_height` 已移除。运行文件与插件同目录，截图和操作坐标由外层控制器统一缩放。
+目标选择方式互斥。其他截图方式、未知字段和无效类型会导致插件创建失败。旧版的 `runtime_dir`、`features`、`click_hold_ms`、`input_width` 和 `input_height` 已移除。运行文件与插件同目录，截图和操作坐标由外层控制器统一缩放。
 
-- 连接时先验证窗口并连接只截图的 Win32 Controller，再附加输入。截图失败不会切换到桌面捕获。
-- 空闲时保留截图控制器。可通过 `controller.info["attached"]` 区分输入是否已附加。仅查询状态不会恢复输入。
+- 连接时先验证窗口并附加输入（让后台失焦暂停渲染的目标窗口先收到 `FakeFocus`），再连接只截图的 Win32 Controller；截图初始化失败时自动回滚输入会话，不降级到桌面捕获。
+- 空闲时保留截图控制器，再次连接或触发操作时直接恢复输入而不重建截图会话。可通过 `controller.info` 查看 `connected`、`attached` 和最近失败原因 `last_error`（未连接状态下也会返回）。仅查询状态不会恢复输入。
 - 窗口退出后需要重新连接。按名称连接时会重新查找窗口。销毁控制器时释放输入会话和截图控制器。
 
 ## 从源码构建

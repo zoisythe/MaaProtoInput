@@ -96,9 +96,26 @@ int main(int argc, char**)
     CHECK(cover && SetWindowPos(cover, HWND_TOP, 40, 40, 320, 240, SWP_NOACTIVATE | SWP_SHOWWINDOW));
     UpdateWindow(cover);
     auto dll = (std::filesystem::path(exe).parent_path() / "controllers/MaaProtoController.dll").u8string();
+    auto dll_path = reinterpret_cast<const char*>(dll.c_str());
+
+    // Verify empty optional class_name, PrintWindow fallback, and failure diagnostics in get_info().
+    {
+        std::unique_ptr<MaaController, decltype(&MaaControllerDestroy)> missing(
+            MaaCustomControllerCreateFromLibrary(
+                dll_path, R"({"window_title":"MaaProtoInput.NoSuchWindow","class_name":"","screencap_method":"PrintWindow"})"),
+            MaaControllerDestroy);
+        std::unique_ptr<MaaStringBuffer, decltype(&MaaStringBufferDestroy)> err_info(MaaStringBufferCreate(), MaaStringBufferDestroy);
+        CHECK(missing != nullptr);
+        CHECK(MaaControllerWait(missing.get(), MaaControllerPostConnection(missing.get())) == MaaStatus_Failed);
+        CHECK(MaaControllerGetInfo(missing.get(), err_info.get()) &&
+              strstr(MaaStringBufferGet(err_info.get()), "\"connected\":false") &&
+              strstr(MaaStringBufferGet(err_info.get()), "\"last_error\":") &&
+              strstr(MaaStringBufferGet(err_info.get()), "\"PrintWindow\""));
+    }
+
     auto json = std::format(R"({{"hwnd":"0x{:X}","detach_on_inactive":true}})", uintptr_t(child.hwnd));
     std::unique_ptr<MaaController, decltype(&MaaControllerDestroy)> ctrl(
-        MaaCustomControllerCreateFromLibrary(reinterpret_cast<const char*>(dll.c_str()), json.c_str()), MaaControllerDestroy);
+        MaaCustomControllerCreateFromLibrary(dll_path, json.c_str()), MaaControllerDestroy);
     auto c = ctrl.get();
     int width = 160;
     CHECK(c && MaaControllerSetOption(c, MaaCtrlOption_ScreenshotTargetLongSide, &width, sizeof(width)));
@@ -127,9 +144,27 @@ int main(int argc, char**)
         CHECK(MaaControllerGetInfo(c, info.get()) && strstr(MaaStringBufferGet(info.get()), "\"attached\":false"));
         CHECK(GetForegroundWindow() != child.hwnd);
     }
+    // Re-calling post_connection() while inactive should re-attach input without tearing down capture.
+    CHECK(MaaControllerWait(c, MaaControllerPostConnection(c)) == MaaStatus_Succeeded);
+    CHECK(MaaControllerGetInfo(c, info.get()) && strstr(MaaStringBufferGet(info.get()), "\"attached\":true") &&
+          strstr(MaaStringBufferGet(info.get()), "\"connected\":true"));
     CHECK(frame(0));
     tasker.reset();
     ctrl.reset();
+    // Also verify PrintWindow captures a covered window and handles empty optional class_name.
+    {
+        auto pw_json = std::format(R"({{"window_title":"{}","class_name":"","screencap_method":"PrintWindow"}})",
+                                   child.process.dwProcessId);
+        std::unique_ptr<MaaController, decltype(&MaaControllerDestroy)> pw_ctrl(
+            MaaCustomControllerCreateFromLibrary(dll_path, pw_json.c_str()), MaaControllerDestroy);
+        bool raw = true;
+        CHECK(pw_ctrl && MaaControllerSetOption(pw_ctrl.get(), MaaCtrlOption_ScreenshotUseRawSize, &raw, sizeof(raw)));
+        CHECK(MaaControllerWait(pw_ctrl.get(), MaaControllerPostConnection(pw_ctrl.get())) == MaaStatus_Succeeded);
+        CHECK(MaaControllerWait(pw_ctrl.get(), MaaControllerPostScreencap(pw_ctrl.get())) == MaaStatus_Succeeded &&
+              MaaControllerCachedImage(pw_ctrl.get(), image.get()) &&
+              MaaImageBufferWidth(image.get()) == 320 && MaaImageBufferHeight(image.get()) == 240);
+    }
+
     CHECK(PostMessageW(child.hwnd, WM_CHAR, 'Z', 1));
     for (int i = 0; i < 50 && !GetPropW(child.hwnd, L"InputRestored"); ++i)
         Sleep(10);

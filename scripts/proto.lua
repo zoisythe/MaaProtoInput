@@ -33,11 +33,15 @@ end
 
 function deploy(target)
     local root = target:data("runtime")
-    for _, name in ipairs({"ProtoInputLoader", "ProtoInputHooks", "ProtoInputIJ", "ProtoInputIJP"}) do
-        for _, bits in ipairs({"32", "64"}) do
-            local file = name .. bits .. (name == "ProtoInputIJ" and ".exe" or ".dll")
-            os.cp(path.join(root, "bin", file), target:targetdir())
-        end
+    local files = {
+        "ProtoInputLoader64.dll",
+        "ProtoInputHooks32.dll", "ProtoInputHooks64.dll",
+        "ProtoInputIJ32.exe", "ProtoInputIJ64.exe",
+        "ProtoInputIJP32.dll", "ProtoInputIJP64.dll",
+    }
+    os.tryrm(path.join(target:targetdir(), "ProtoInputLoader32.dll"))
+    for _, file in ipairs(files) do
+        os.cp(path.join(root, "bin", file), target:targetdir())
     end
     os.cp(path.join(root, "licenses"), target:targetdir())
     os.cp(path.join(root, "LICENSE"), target:targetdir())
