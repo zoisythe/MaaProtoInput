@@ -114,7 +114,7 @@ tools\MaaProtoInputCli.exe screencap --title 明日方舟 --output shot.png --ma
 
 ## 从源码构建与打包
 
-需要 Windows x64、xmake 2.9+、clang-cl、Visual Studio C++ Build Tools、Windows SDK 和 `tar.exe`。本次验证使用 [MaaFramework v6.1.0-rc.1 Windows x64 SDK](https://github.com/MaaXYZ/MaaFramework/releases/tag/v6.1.0-rc.1)，其 `meojson` 解析器使用 SSE4.1。
+需要 Windows x64、xmake 2.9+、clang-cl、Visual Studio C++ Build Tools、Windows SDK 和 `tar.exe`。本次验证使用 [MaaFramework v6.0.0 Windows x64 SDK](https://github.com/MaaXYZ/MaaFramework/releases/tag/v6.0.0)，其 `meojson` 解析器使用 SSE4.1。
 
 引擎版本和预期 SHA-256 锁定在 [proto.lock.json](proto.lock.json) 中。
 
