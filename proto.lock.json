@@ -1,0 +1,7 @@
+{
+  "version": "2.0.0",
+  "tag": "proto-v2.0.0",
+  "commit": "b4a59b24cce8796cb3facbbd50436c5503b411fe4dccf95477629c02f35c3f4c",
+  "sdk_sha256": "07d0b2a89d0cb8aff49432b6109b74eb3b63d1f02b8411f3325406cf0957f287",
+  "runtime_sha256": "51babdf94bcef632892b77d22738e7e9fd7ceadee410b7a4345efc1b857c919d"
+}

@@ -2,11 +2,39 @@
 
 Windows x64 的 MaaFramework Custom Controller。插件使用独立的 ProtoInput 引擎控制后台窗口，截图默认委托给 MaaFramework 的 Win32 `FramePool`（支持配置 `PrintWindow` 作为兼容回退）。目标窗口可以被其他应用遮挡，建议保持窗口化且不最小化。
 
+## 发布包结构
+
+最终用户发布包 `MaaProtoInput-<version>-win-x64.zip` 不包含 GUI、测试程序、导入库和重复的 MaaFramework 运行时，解压后直接部署即可：
+
+```text
+MaaProtoInput-<version>-win-x64/
+├── controllers/
+│   ├── MaaProtoController.dll
+│   ├── ProtoInputLoader64.dll
+│   ├── ProtoInputHooks{32,64}.dll
+│   ├── ProtoInputIJ{32,64}.exe
+│   └── ProtoInputIJP{32,64}.dll
+├── config/
+│   └── default.json
+├── tools/
+│   └── MaaProtoInputCli.exe
+├── examples/
+│   ├── interface.json
+│   └── controller.py
+├── licenses/
+│   ├── EasyHook.txt
+│   ├── LGPL-2.1.txt
+│   └── udis86.txt
+├── LICENSE
+├── NOTICE.md
+└── README.md
+```
+
 ## 使用
 
-将构建输出中的 `controllers/` 放到项目入口 `interface.json` 旁，按需保留 `config/` 和 `tools/MaaProtoInputCli.exe`。宿主需提供 MaaFramework、MaaCustomControlUnit 和 MaaWin32ControlUnit 及其依赖。插件只导出标准的 `GetApiVersion`、`CreateCustomController` 和 `ReleaseCustomController`。
+将 `controllers/` 放到项目入口 `interface.json` 旁，按需保留 `config/` 和 `tools/MaaProtoInputCli.exe`。宿主需提供 MaaFramework、MaaCustomControlUnit 和 MaaWin32ControlUnit 及其依赖。插件只导出标准的 `GetApiVersion`、`CreateCustomController` 和 `ReleaseCustomController`。
 
-ProjectInterface V2 的 `controller` 数组可直接写内联配置，也可以引用外部 JSON 配置文件（参见 [examples/interface.json](examples/interface.json) 与 [config/default.json](config/default.json)）。
+ProjectInterface V2 的 `controller` 数组可直接写内联配置，也可以引用外部 JSON 配置文件（参见 [examples/interface.json](examples/interface.json)、[config/default.json](config/default.json) 和 [examples/controller.py](examples/controller.py)）。
 
 ```json
 {
@@ -64,7 +92,7 @@ if not controller.post_connection().wait().succeeded:
 
 ## CLI 调试工具
 
-`MaaProtoInputCli.exe` 不静态依赖 `MaaFramework.dll`：
+`MaaProtoInputCli.exe` 不静态依赖 `MaaFramework.dll` 或 `ProtoInputLoader64.dll`：
 
 - `list` / `check` 无需任何外部 DLL，可随时枚举窗口并显示位数（x86/x64）与权限可达性（是否需要管理员权限）。
 - `run` 自动从同目录、`controllers/` 或 `../controllers/` 动态加载 `ProtoInputLoader64.dll`，支持交互式 `status`、`config`、`reload`、`flag <name> <on|off>`、`move`、`click`、`swipe`、`rel`、`scroll`、`key`、`text`、`screencap`、`detach` / `attach`，以及 `--cmd` 批处理模式；按 `Ctrl+C` 时自动安全 `Detach`。
@@ -72,30 +100,34 @@ if not controller.post_connection().wait().succeeded:
 
 ```powershell
 # 枚举可见窗口（含进程名、位数和管理员权限提示）
-build\release\tools\MaaProtoInputCli.exe list --filter 明日方舟
+tools\MaaProtoInputCli.exe list --filter 明日方舟
 
 # 校验配置并打印生效后的完整 JSON 与解析结果
-build\release\tools\MaaProtoInputCli.exe check --config config\default.json --process Arknights.exe
+tools\MaaProtoInputCli.exe check --config config\default.json --process Arknights.exe
 
 # 进入交互式调试会话
-build\release\tools\MaaProtoInputCli.exe run --config config\default.json --title 明日方舟
+tools\MaaProtoInputCli.exe run --config config\default.json --title 明日方舟
 
 # 单独截取一张 PNG
-build\release\tools\MaaProtoInputCli.exe screencap --title 明日方舟 --output shot.png --maa-dir build\maa-sdk\bin
+tools\MaaProtoInputCli.exe screencap --title 明日方舟 --output shot.png --maa-dir build\maa-sdk\bin
 ```
 
-## 从源码构建
+## 从源码构建与打包
 
 需要 Windows x64、xmake 2.9+、clang-cl、Visual Studio C++ Build Tools、Windows SDK 和 `tar.exe`。本次验证使用 [MaaFramework v6.1.0-rc.1 Windows x64 SDK](https://github.com/MaaXYZ/MaaFramework/releases/tag/v6.1.0-rc.1)，其 `meojson` 解析器使用 SSE4.1。
 
+引擎版本和预期 SHA-256 锁定在 [proto.lock.json](proto.lock.json) 中。
+
 1. 将 MaaFramework SDK 解压至 `build/maa-sdk/`，该目录下应有 `include/`、`lib/`、`bin/`。
-2. 准备同一次构建的 `MaaProtoInput-sdk-2.0.0-windows.zip`、`MaaProtoInput-runtime-2.0.0-windows.zip` 和 `SHA256SUMS`。本地开发可在 `worktrees/proto` 的 `proto` 分支运行 `xmake f -P . -m release -y` 和 `xmake build -P . dist`。
+2. 准备对应版本的 `MaaProtoInput-sdk-2.0.0-windows.zip`、`MaaProtoInput-runtime-2.0.0-windows.zip` 和 `SHA256SUMS`。本地开发可在 `worktrees/proto` 的 `proto` 分支运行 `xmake f -P . -m release -y` 和 `xmake build -P . dist`。
 3. 在 `main` 工作树根目录执行以下命令。
 
 ```powershell
-xmake f -m release -y --maa_sdk=build/maa-sdk --proto_dist=worktrees/proto/build/dist
+xmake f -m release -y --maa_sdk=build/maa-sdk --proto_dist=worktrees/proto/build/dist --proto_strict=true
 xmake build
 xmake test -v
+xmake build dist
 ```
 
-输出目录为 `build/release/controllers/` 和 `build/release/tools/`。部署时保留插件、32/64 位注入运行文件（64 位 Loader 与 32/64 位 Hooks/IJ/IJP）和许可说明。`.lib` 和 `.exp` 仅供构建使用。对外分发前请查阅引擎包的 `NOTICE.md`。
+- 构建测试：`xmake test -v` 在交互式桌面上验证完全遮挡的 `FramePool` / `PrintWindow` 截图、窗口动态缩放（`320x240 -> 480x360`）、DPI-Unaware 窗口下的 `AutoDpiScale` 坐标对齐、目标退出与按名称重连、JSON `config_path` 分层覆盖、CLI 子命令及两次连续 Tasker 任务。
+- 发布打包：`xmake build dist` 校验 `proto.lock.json` 锁定摘要，并在 `build/dist/` 生成 `MaaProtoInput-2.0.0-win-x64.zip` 与 `SHA256SUMS`。对外分发前请查阅包内 `NOTICE.md`。

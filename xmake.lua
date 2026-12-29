@@ -13,6 +13,7 @@ add_cxxflags("/EHsc", "/utf-8")
 
 option("maa_sdk", {showmenu = true, default = "build/maa-sdk", description = "MaaFramework Windows x64 SDK root"})
 option("proto_dist", {showmenu = true, default = "worktrees/proto/build/dist", description = "Local engine ZIPs and SHA256SUMS"})
+option("proto_strict", {showmenu = true, default = false, description = "Require engine ZIPs to match pinned digests in proto.lock.json"})
 
 local maa = path.absolute(get_config("maa_sdk") or "build/maa-sdk")
 
@@ -64,4 +65,13 @@ target("ControllerSmoke")
     add_syslinks("user32", "gdi32")
     add_runenvs("PATH", path.join(maa, "bin"))
     add_tests("controller", {run_timeout = 30000})
+target_end()
+
+target("dist")
+    set_kind("phony")
+    set_default(false)
+    add_deps("MaaProtoController", "MaaProtoInputCli", {inherit = false})
+    on_build(function (target)
+        import("scripts.package").main(target)
+    end)
 target_end()
