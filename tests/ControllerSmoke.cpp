@@ -4,7 +4,9 @@
 #include <cstring>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <memory>
+#include <string>
 
 namespace {
 constexpr wchar_t windowClass[] = L"MaaProtoInput.Smoke";
@@ -41,7 +43,7 @@ int target()
     wc.lpfnWndProc = procedure;
     if (!RegisterClassW(&wc))
         return 1;
-    auto title = std::to_wstring(GetCurrentProcessId());
+    auto title = std::format(L"MaaProtoSmoke-{}-v1", GetCurrentProcessId());
     HWND hwnd = CreateWindowW(windowClass, L"", WS_POPUP, 40, 40, 320, 240, nullptr, nullptr, wc.hInstance, nullptr);
     if (!hwnd)
         return 1;
@@ -70,6 +72,24 @@ struct Child {
     }
 };
 
+int run_cli(const std::filesystem::path& cli_exe, const std::wstring& args)
+{
+    auto cmd = std::format(L"\"{}\" {}", cli_exe.wstring(), args);
+    STARTUPINFOW si {sizeof(si)};
+    PROCESS_INFORMATION pi {};
+    if (!CreateProcessW(cli_exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
+        return -1;
+    DWORD wait = WaitForSingleObject(pi.hProcess, 15000);
+    DWORD code = 99;
+    if (wait == WAIT_OBJECT_0)
+        GetExitCodeProcess(pi.hProcess, &code);
+    else
+        TerminateProcess(pi.hProcess, 99);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return static_cast<int>(code);
+}
+
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "Failed at line %d: %s\n", __LINE__, #expr); return 1; } } while (0)
 } // namespace
 
@@ -81,22 +101,49 @@ int main(int argc, char**)
 
     wchar_t exe[32768];
     CHECK(GetModuleFileNameW(nullptr, exe, std::size(exe)));
+    const auto bin_dir = std::filesystem::path(exe).parent_path();
     auto cmd = std::format(L"\"{}\" --target", exe);
     Child child;
     STARTUPINFOW si {sizeof(si)};
     CHECK(CreateProcessW(exe, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &child.process));
-    auto title = std::to_wstring(child.process.dwProcessId);
+    auto title = std::format(L"MaaProtoSmoke-{}-v1", child.process.dwProcessId);
     for (int i = 0; i < 200 && !child.hwnd; ++i) {
         Sleep(10);
         child.hwnd = FindWindowW(windowClass, title.c_str());
     }
     CHECK(child.hwnd && IsWindowVisible(child.hwnd));
+
     // FramePool includes secondary windows belonging to the target process.
     HWND cover = CreateWindowW(L"STATIC", L"", WS_POPUP | SS_BLACKRECT, 40, 40, 320, 240, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     CHECK(cover && SetWindowPos(cover, HWND_TOP, 40, 40, 320, 240, SWP_NOACTIVATE | SWP_SHOWWINDOW));
     UpdateWindow(cover);
-    auto dll = (std::filesystem::path(exe).parent_path() / "controllers/MaaProtoController.dll").u8string();
+
+    auto dll = (bin_dir / "controllers/MaaProtoController.dll").u8string();
     auto dll_path = reinterpret_cast<const char*>(dll.c_str());
+    const auto cli_exe = bin_dir / "tools/MaaProtoInputCli.exe";
+    const auto temp_cfg = bin_dir / "smoke_config.json";
+    const auto temp_png = bin_dir / "smoke_cli_cap.png";
+    struct TempCleanup {
+        std::filesystem::path cfg, png;
+        ~TempCleanup()
+        {
+            std::error_code ec;
+            std::filesystem::remove(cfg, ec);
+            std::filesystem::remove(png, ec);
+        }
+    } cleanup {temp_cfg, temp_png};
+
+    {
+        std::ofstream ofs(temp_cfg, std::ios::binary);
+        ofs << R"({
+            "target": { "window_title": "PlaceholderTitle", "class_name": "" },
+            "input": { "raw_input": true, "window_messages": true },
+            "focus": { "enabled": true, "force_loop": false, "loop_interval_ms": 40 },
+            "cursor": { "protect_desktop": true, "virtual_clip": true },
+            "capture": { "method": "FramePool" },
+            "controller": { "detach_on_inactive": true }
+        })";
+    }
 
     // Verify empty optional class_name, PrintWindow fallback, and failure diagnostics in get_info().
     {
@@ -113,7 +160,17 @@ int main(int argc, char**)
               strstr(MaaStringBufferGet(err_info.get()), "\"PrintWindow\""));
     }
 
-    auto json = std::format(R"({{"hwnd":"0x{:X}","detach_on_inactive":true}})", uintptr_t(child.hwnd));
+    // Verify config_path loading + inline hwnd superseding config_path's window_title + named boolean override.
+    auto cfg_u8 = temp_cfg.u8string();
+    std::string cfg_escaped;
+    for (char ch : std::string(reinterpret_cast<const char*>(cfg_u8.c_str()))) {
+        if (ch == '\\') cfg_escaped += "\\\\";
+        else cfg_escaped += ch;
+    }
+    auto json = std::format(
+        R"({{"config_path":"{}","hwnd":"0x{:X}","focus":{{"force_loop":true}}}})",
+        cfg_escaped,
+        uintptr_t(child.hwnd));
     std::unique_ptr<MaaController, decltype(&MaaControllerDestroy)> ctrl(
         MaaCustomControllerCreateFromLibrary(dll_path, json.c_str()), MaaControllerDestroy);
     auto c = ctrl.get();
@@ -147,14 +204,17 @@ int main(int argc, char**)
     // Re-calling post_connection() while inactive should re-attach input without tearing down capture.
     CHECK(MaaControllerWait(c, MaaControllerPostConnection(c)) == MaaStatus_Succeeded);
     CHECK(MaaControllerGetInfo(c, info.get()) && strstr(MaaStringBufferGet(info.get()), "\"attached\":true") &&
-          strstr(MaaStringBufferGet(info.get()), "\"connected\":true"));
+          strstr(MaaStringBufferGet(info.get()), "\"connected\":true") &&
+          strstr(MaaStringBufferGet(info.get()), "\"config_path\":"));
     CHECK(frame(0));
     tasker.reset();
     ctrl.reset();
-    // Also verify PrintWindow captures a covered window and handles empty optional class_name.
+
+    // Verify substring title + process_name matching and PrintWindow capture on covered window.
     {
-        auto pw_json = std::format(R"({{"window_title":"{}","class_name":"","screencap_method":"PrintWindow"}})",
-                                   child.process.dwProcessId);
+        auto pw_json = std::format(
+            R"({{"window_title_contains":"maaprotosmoke-{}","process_name":"ControllerSmoke.exe","class_name":"","screencap_method":"PrintWindow"}})",
+            child.process.dwProcessId);
         std::unique_ptr<MaaController, decltype(&MaaControllerDestroy)> pw_ctrl(
             MaaCustomControllerCreateFromLibrary(dll_path, pw_json.c_str()), MaaControllerDestroy);
         bool raw = true;
@@ -165,10 +225,20 @@ int main(int argc, char**)
               MaaImageBufferWidth(image.get()) == 320 && MaaImageBufferHeight(image.get()) == 240);
     }
 
+    // Verify MaaProtoInputCli (list, check, run --cmd with live flag toggle + reload + screencap).
+    CHECK(run_cli(cli_exe, L"list --json --filter MaaProtoSmoke") == 0);
+    CHECK(run_cli(cli_exe, std::format(L"check --config \"{}\" --hwnd 0x{:X}", temp_cfg.wstring(), uintptr_t(child.hwnd))) == 0);
+    CHECK(run_cli(cli_exe, std::format(
+        L"run --config \"{}\" --title-contains \"MaaProtoSmoke-{}\" --process ControllerSmoke --cmd \"status;flag force_loop on;reload;move 160 120;detach\"",
+        temp_cfg.wstring(), child.process.dwProcessId)) == 0);
+    CHECK(run_cli(cli_exe, std::format(
+        L"screencap --hwnd 0x{:X} --output \"{}\"", uintptr_t(child.hwnd), temp_png.wstring())) == 0);
+    CHECK(std::filesystem::is_regular_file(temp_png) && std::filesystem::file_size(temp_png) > 100);
+
     CHECK(PostMessageW(child.hwnd, WM_CHAR, 'Z', 1));
     for (int i = 0; i < 50 && !GetPropW(child.hwnd, L"InputRestored"); ++i)
         Sleep(10);
     CHECK(GetPropW(child.hwnd, L"InputRestored"));
-    puts("Covered FramePool capture, scaled clicks and two Tasker cycles passed.");
+    puts("Covered FramePool/PrintWindow capture, JSON config layering, CLI and two Tasker cycles passed.");
     return 0;
 }

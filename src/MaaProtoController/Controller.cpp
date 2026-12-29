@@ -1,13 +1,18 @@
-#include "Config.h"
+#include "Config/Config.h"
+#include "Config/WindowTarget.h"
+
 #include <MaaFramework/MaaAPI.h>
 #include <MaaPlugin/MaaCustomControllerPlugin.h>
 #include <meojson/json.hpp>
+
+#include <filesystem>
 #include <format>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace {
 using Capture = std::shared_ptr<MaaController>;
@@ -15,6 +20,36 @@ using Capture = std::shared_ptr<MaaController>;
 Capture make_capture(MaaController* raw)
 {
     return {raw, MaaControllerDestroy};
+}
+
+MaaWin32ScreencapMethod to_maa_screencap(maaproto::ScreencapMethod method) noexcept
+{
+    return method == maaproto::ScreencapMethod::PrintWindow
+        ? MaaWin32ScreencapMethod_PrintWindow
+        : MaaWin32ScreencapMethod_FramePool;
+}
+
+std::filesystem::path plugin_directory()
+{
+    HMODULE mod = nullptr;
+    if (!GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&plugin_directory),
+            &mod)
+        || !mod) {
+        return {};
+    }
+    std::vector<wchar_t> buf(1024, L'\0');
+    while (true) {
+        const DWORD len = GetModuleFileNameW(mod, buf.data(), static_cast<DWORD>(buf.size()));
+        if (len == 0)
+            return {};
+        if (len < buf.size() - 1)
+            return std::filesystem::path(std::wstring_view(buf.data(), len)).parent_path();
+        if (buf.size() >= 32768)
+            return {};
+        buf.resize(buf.size() * 2, L'\0');
+    }
 }
 
 bool succeeded(MaaController* ctrl, MaaCtrlId id)
@@ -36,7 +71,7 @@ bool is_live_target(HWND hwnd, DWORD pid) noexcept
 
 struct Controller
 {
-    const ControllerConfig config;
+    const maaproto::ControllerConfig config;
     // Lock hierarchy: capture_mutex -> session_mutex -> state_mutex (leaf lock, never held during waits or IPC).
     std::mutex capture_mutex;
     std::mutex session_mutex;
@@ -47,7 +82,7 @@ struct Controller
     MaaProtoSessionHandle session = 0;
     std::string last_error;
 
-    explicit Controller(ControllerConfig c) : config(std::move(c)) {}
+    explicit Controller(maaproto::ControllerConfig c) : config(std::move(c)) {}
 
     ~Controller()
     {
@@ -71,22 +106,20 @@ struct Controller
         return capture && is_live_target(hwnd, pid);
     }
 
-    HWND resolve_target() const noexcept
+    HWND resolve_target(std::string& error_out) const
     {
-        if (config.hwnd)
-            return config.hwnd;
-        return FindWindowW(config.class_name.empty() ? nullptr : config.class_name.c_str(),
-                           config.title.empty() ? nullptr : config.title.c_str());
+        return maaproto::resolve_target_window(config.target, error_out);
     }
 
-    HWND current_or_resolved_target() const noexcept
+    HWND current_or_resolved_target() const
     {
         {
             std::lock_guard lock(state_mutex);
             if (hwnd)
                 return hwnd;
         }
-        return resolve_target();
+        std::string ignored;
+        return resolve_target(ignored);
     }
 
     bool detach_session_locked()
@@ -208,10 +241,11 @@ struct Controller
             pid = 0;
         }
 
-        HWND target = resolve_target();
+        std::string target_err;
+        HWND target = resolve_target(target_err);
         DWORD process = 0;
         if (!target || !GetWindowThreadProcessId(target, &process)) {
-            set_error("Target window not found or invalid");
+            set_error(target_err.empty() ? "Target window not found or invalid" : std::move(target_err));
             return false;
         }
 
@@ -223,12 +257,12 @@ struct Controller
         }
 
         Capture next = make_capture(MaaWin32ControllerCreate(
-            target, config.screencap_method, MaaWin32InputMethod_None, MaaWin32InputMethod_None));
+            target, to_maa_screencap(config.screencap_method), MaaWin32InputMethod_None, MaaWin32InputMethod_None));
         bool raw = true;
         if (!next || !MaaControllerSetOption(next.get(), MaaCtrlOption_ScreenshotUseRawSize, &raw, sizeof(raw))
             || !succeeded(next.get(), MaaControllerPostConnection(next.get()))) {
             MaaProtoInput_Detach(handle);
-            set_error(std::format("Capture connection failed ({})", screencap_method_name(config.screencap_method)));
+            set_error(std::format("Capture connection failed ({})", maaproto::screencap_method_name(config.screencap_method)));
             return false;
         }
 
@@ -288,7 +322,7 @@ struct Controller
             return false;
 
         if (!succeeded(cap.get(), MaaControllerPostScreencap(cap.get())) || !MaaControllerCachedImage(cap.get(), out)) {
-            set_error(std::format("Capture screencap failed ({})", screencap_method_name(config.screencap_method)));
+            set_error(std::format("Capture screencap failed ({})", maaproto::screencap_method_name(config.screencap_method)));
             return false;
         }
         return true;
@@ -318,7 +352,11 @@ struct Controller
 
         json::object obj;
         obj["backend"] = "MaaProtoInput";
-        obj["screencap_method"] = screencap_method_name(config.screencap_method);
+        obj["screencap_method"] = maaproto::screencap_method_name(config.screencap_method);
+        obj["flags"] = maaproto::format_flags_hex(config.input.flags);
+        obj["detach_on_inactive"] = config.detach_on_inactive;
+        if (!config.config_path.empty())
+            obj["config_path"] = config.config_path;
         obj["attached"] = (s != 0);
         if (target) {
             obj["hwnd"] = std::format("0x{:X}", reinterpret_cast<uintptr_t>(target));
@@ -334,6 +372,9 @@ struct Controller
                 obj["physical_height"] = status.physical_height;
                 obj["virtual_mouse_x"] = status.virtual_mouse_x;
                 obj["virtual_mouse_y"] = status.virtual_mouse_y;
+                obj["raw_input_mouse_subscribed"] = (status.raw_input_mouse_subscribed != 0);
+                obj["raw_input_keyboard_subscribed"] = (status.raw_input_keyboard_subscribed != 0);
+                obj["active_flags"] = maaproto::format_flags_hex(status.active_flags);
                 obj["events"] = status.synthesized_events_count;
                 is_connected = is_connected && (status.session_active != 0);
             }
@@ -427,7 +468,8 @@ try {
     if (!json || !instance || instance->callbacks || instance->callbacks_size || instance->controller_arg
         || MaaProtoInput_GetAbiVersion() != MAAPROTO_INPUT_ABI_VERSION)
         return false;
-    *instance = {&callbacks, sizeof(callbacks), new Controller(parse_config(json))};
+    auto cfg = maaproto::parse_config_json(json, plugin_directory(), true);
+    *instance = {&callbacks, sizeof(callbacks), new Controller(std::move(cfg))};
     return true;
 }
 catch (...) {

@@ -1,0 +1,32 @@
+{
+  "target": {
+    "window_title": "",
+    "window_title_contains": "",
+    "class_name": "",
+    "process_name": ""
+  },
+  "input": {
+    "raw_input": true,
+    "window_messages": true,
+    "pointer_messages": false,
+    "message_sub_windows": false,
+    "block_external_input": true,
+    "auto_dpi_scale": true
+  },
+  "focus": {
+    "enabled": true,
+    "force_loop": false,
+    "loop_interval_ms": 50
+  },
+  "cursor": {
+    "protect_desktop": true,
+    "virtual_clip": true,
+    "block_client_mouse_activate": false
+  },
+  "capture": {
+    "method": "FramePool"
+  },
+  "controller": {
+    "detach_on_inactive": false
+  }
+}

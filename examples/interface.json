@@ -1,0 +1,38 @@
+{
+  "interface_version": 2,
+  "name": "MaaProtoInputExample",
+  "controller": [
+    {
+      "name": "MaaProtoInput (Config File)",
+      "type": "Custom",
+      "platforms": ["windows"],
+      "custom": {
+        "library": "controllers/MaaProtoController.dll",
+        "config": {
+          "config_path": "config/default.json",
+          "target": {
+            "window_title": "Target Window"
+          },
+          "controller": {
+            "detach_on_inactive": true
+          }
+        }
+      }
+    },
+    {
+      "name": "MaaProtoInput (Inline)",
+      "type": "Custom",
+      "platforms": ["windows"],
+      "custom": {
+        "library": "controllers/MaaProtoController.dll",
+        "config": {
+          "window_title_contains": "Target",
+          "process_name": "Game.exe",
+          "detach_on_inactive": true
+        }
+      }
+    }
+  ],
+  "resource": [],
+  "task": []
+}

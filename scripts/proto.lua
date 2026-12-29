@@ -1,7 +1,7 @@
 -- Consume the versioned pair produced by the engine's dist target.
 local version = "2.0.0"
 
-function prepare(target)
+function prepare(target, headers_only)
     import("core.project.config")
     local dist = path.absolute(config.get("proto_dist"))
     local manifest = path.join(dist, "SHA256SUMS")
@@ -12,7 +12,8 @@ function prepare(target)
         if filename then sums[filename] = digest end
     end
     local dirs = {}
-    for _, kind in ipairs({"sdk", "runtime"}) do
+    local kinds = headers_only and {"sdk"} or {"sdk", "runtime"}
+    for _, kind in ipairs(kinds) do
         local name = "MaaProtoInput-" .. kind .. "-" .. version .. "-windows.zip"
         local archive = path.join(dist, name)
         assert(os.isfile(archive) and sums[name] == hash.sha256(archive), "Missing or corrupt %s", archive)
@@ -25,10 +26,12 @@ function prepare(target)
         end
         dirs[kind] = dir
     end
-    target:add("includedirs", path.join(dirs.sdk, "include"))
-    target:add("linkdirs", path.join(dirs.sdk, "lib"))
-    target:add("links", "ProtoInputLoader64")
-    target:data_set("runtime", dirs.runtime)
+    target:add("includedirs", path.join(dirs.sdk, "include"), {public = true})
+    if not headers_only then
+        target:add("linkdirs", path.join(dirs.sdk, "lib"))
+        target:add("links", "ProtoInputLoader64")
+        target:data_set("runtime", dirs.runtime)
+    end
 end
 
 function deploy(target)
